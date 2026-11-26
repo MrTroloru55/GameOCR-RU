@@ -30,26 +30,48 @@ print("✅ EasyOCR готов!")
 
 def clean_ocr_text(text):
     """
-    Умная очистка артефактов OCR. Без агрессивных словарей.
+    Финальная умная очистка артефактов OCR.
     """
-    # 1. Заменяем артефакты
+    # 1. Исправляем кавычки внутри слов на апострофы (don"t -> don't, What"s -> What's)
+    text = re.sub(r'(\w)"(\w)', r"\1'\2", text)
+
+    # 2. Заменяем визуальные артефакты на I
     text = text.replace('|', 'I')
-    
-    # Твоя гениальная регулярка: заменяет только одиночный ! как отдельное слово
-    text = re.sub(r'(?<!\S)!(?!\S)', 'I', text)
-    
-    # 2. Одиночная i (с пробелами вокруг) -> I (местоимение "я")
+    text = re.sub(r'(?<!\S)!(?!\S)', 'I', text)  # Одиночный ! -> I
+    text = re.sub(r'(?<!\S)/(?!\S)', 'I', text)  # Одиночный / -> I
+
+    # 3. Подстраховка от @ (если blocklist не сработал). @ почти всегда означает 'o'
+    text = text.replace('@', 'o')
+
+    # 4. Цифра 1 -> I (только если это явно местоимение в конце/середине предложения)
+    text = text.replace(' 1?', ' I?').replace(' 1.', ' I.').replace(' 1,', ' I,').replace(' 1 ', ' I ')
+
+    # 5. Одиночная i -> I (местоимение "я")
     text = re.sub(r'\bi\b', 'I', text)
+
+    # 6. Разлепляем слипшиеся слова после I (Ithink -> I think)
+    # {2,} означает, что после I должно идти минимум 2 буквы, чтобы не ломать If, In, Is, It
+    text = re.sub(r'\bI([a-zA-Z]{2,})', r'I \1', text)
     
-    # 3. Базовые исправления частых ошибок (только самые явные)
+    # 7. Склеиваем обратно частые ложные разрывы
+    text = re.sub(r'\bI f\b', 'If', text)
+    text = re.sub(r'\bI n\b', 'In', text)
+    text = re.sub(r'\bI s\b', 'Is', text)
+    text = re.sub(r'\bI t\b', 'It', text)
+
+    # 8. Исправляем l на ! в конце слов (shopl -> shop!, fuckl -> fuck!)
+    text = re.sub(r'(?<!l)l(?=\s|$)', '!', text)
+
+    # 9. Базовые исправления частых ошибок без апострофа
     text = text.replace("couldnt", "couldn't")
     text = text.replace("didnt", "didn't")
     text = text.replace("dont", "don't")
     text = text.replace("cant", "can't")
-    
-    # 4. Убираем лишние пробелы и мусор
+    text = text.replace("wont", "won't")
+
+    # 10. Убираем лишние пробелы и мусор
     text = re.sub(r'\s+', ' ', text).strip()
-    
+
     return text
 
 def normalize_text(text):
@@ -144,7 +166,7 @@ def process_screen():
                 # Просто увеличиваем для лучшей читаемости мелких букв
                 img_big = cv2.resize(img, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
 
-                results = reader.readtext(img_big, detail=1)
+                results = reader.readtext(img_big, detail=1, blocklist='@')
                 raw_text = organize_text(results, scale=UPSCALE)
                 
                 # Умная очистка
