@@ -6,7 +6,8 @@ import time
 import os
 import re
 import requests
-import keyboard
+"""import keyboard"""
+import mouse
 import tkinter as tk
 from PIL import Image, ImageTk
 import ctypes
@@ -33,11 +34,17 @@ UPSCALE = 2.0
 # MyMemory API
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 MYMEMORY_LANGPAIR = "en|ru"
+MYMEMORY_EMAIL = "famitry63@gmail.com"  # Укажи свой email для повышения лимита запросов (или оставь пустым)
+
+# Предобработка изображения: "auto", "gray", "clahe", "invert"
+PREPROCESS_MODE = "auto"
 
 # Клавиши
-REPEAT_KEY = 'f8'
+"""REPEAT_KEY = 'f8'
 SELECT_KEY = 'f9'
-EXIT_KEY = 'esc'
+EXIT_KEY = 'esc'"""
+REPEAT_BUTTON = 'x'       # повтор последней области
+SELECT_BUTTON = 'x2'      # выделить новую область
 
 # Частые слова с восклицательным знаком
 EXCLAMATION_WORDS = {
@@ -225,12 +232,46 @@ def organize_text(results, scale=1.0):
     return "\n".join(out_lines)
 
 
+def preprocess_for_ocr(bgr_img):
+    """Готовит кадр к OCR с учётом яркости и контраста фона."""
+    gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY)
+
+    if PREPROCESS_MODE == "gray":
+        processed = gray
+    elif PREPROCESS_MODE == "clahe":
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        processed = clahe.apply(gray)
+    elif PREPROCESS_MODE == "invert":
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        processed = cv2.bitwise_not(clahe.apply(gray))
+    else:  # "auto"
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        enhanced = clahe.apply(gray)
+        # Если область в среднем светлая, инвертируем для выделения тёмного текста
+        if float(np.mean(enhanced)) > 165:
+            processed = cv2.bitwise_not(enhanced)
+        else:
+            processed = enhanced
+
+    upscaled = cv2.resize(
+        processed, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC
+    )
+    return upscaled
+
+
 def translate_via_mymemory(text):
     """Переводит текст через MyMemory API."""
+    params = {
+        "q": text,
+        "langpair": MYMEMORY_LANGPAIR,
+    }
+    if MYMEMORY_EMAIL.strip():
+        params["de"] = MYMEMORY_EMAIL.strip()
+
     try:
         response = requests.get(
             MYMEMORY_URL,
-            params={"q": text, "langpair": MYMEMORY_LANGPAIR},
+            params=params,
             timeout=10
         )
         if response.status_code == 200:
@@ -316,16 +357,13 @@ def select_region():
 
 def capture_and_translate(region, sct):
     """Делает снимок области, распознаёт текст и переводит."""
-    """print(f"\n📸 Захват области: {region}")"""
+    print()
 
-    img = np.array(sct.grab(region))
-    img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-    img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    img_big = cv2.resize(
-        img, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC
-    )
+    raw_grab = np.array(sct.grab(region))
+    bgr_img = cv2.cvtColor(raw_grab, cv2.COLOR_BGRA2BGR)
+    ocr_img = preprocess_for_ocr(bgr_img)
 
-    results = reader.readtext(img_big, detail=1, blocklist='@')
+    results = reader.readtext(ocr_img, detail=1, blocklist='@')
     raw_text = organize_text(results, scale=UPSCALE)
     full_text = clean_ocr_text(raw_text) if raw_text else ""
 
@@ -333,9 +371,10 @@ def capture_and_translate(region, sct):
         print("❌ Текст не найден в выделенной области")
         return
 
+    """print(f"📝 EN: {full_text}")""" #Вывод английский субтитров
     print("🔄 Перевод...")
     translation = translate_via_mymemory(full_text)
-    print(f"🌐 {translation}")
+    print(f"🌐 RU: {translation}")
     print("-" * 40)
 
 
@@ -343,10 +382,10 @@ def main():
     print("\n" + "=" * 50)
     print("🎮 OCR-переводчик субтитров")
     print("=" * 50)
-    print(f"⌨️  {SELECT_KEY.upper()} — выделить область мышкой и перевести")
-    print(f"⌨️  {REPEAT_KEY.upper()} — повторить перевод последней области")
-    print(f"⌨️  {EXIT_KEY.upper()} — выход")
-    print("Ожидание нажатия клавиши...\n")
+    print(f"🖱️  {SELECT_BUTTON.upper()} — выделить область мышкой и перевести")
+    print(f"🖱️  {REPEAT_BUTTON.upper()} — повторить перевод последней области")
+    print("⌨️  Ctrl+C в консоли — выход")
+    print("Ожидание нажатия кнопки...\n")
 
     last_region = None
     prev_select = False
@@ -355,8 +394,8 @@ def main():
     sct = mss.MSS()
     try:
         while True:
-            select_pressed = keyboard.is_pressed(SELECT_KEY)
-            repeat_pressed = keyboard.is_pressed(REPEAT_KEY)
+            select_pressed = mouse.is_pressed(SELECT_BUTTON)
+            repeat_pressed = mouse.is_pressed(REPEAT_BUTTON)
 
             if select_pressed and not prev_select:
                 print("\n🎯 Режим выделения области...")
@@ -374,25 +413,19 @@ def main():
                     }
                     capture_and_translate(last_region, sct)
 
-                # Сбрасываем состояние после закрытия окна tkinter,
-                # чтобы не сработал повторный триггер при удержании клавиши
                 select_pressed = False
-                repeat_pressed = keyboard.is_pressed(REPEAT_KEY)
+                repeat_pressed = mouse.is_pressed(REPEAT_BUTTON)
 
             elif repeat_pressed and not prev_repeat:
                 if last_region is None:
-                    print(f"⚠️ Область ещё не задана — сначала нажми {SELECT_KEY.upper()}")
+                    print("⚠️ Область ещё не задана — сначала нажми кнопку выделения")
                 else:
                     capture_and_translate(last_region, sct)
 
-            if keyboard.is_pressed(EXIT_KEY):
-                print("\n🛑 Выход по нажатию Esc")
-                break
-
+            # Выход можно оставить на Esc (если import keyboard всё же нужен) или убрать
             prev_select = select_pressed
             prev_repeat = repeat_pressed
             time.sleep(0.03)
-
     except KeyboardInterrupt:
         print("\n🛑 Остановлено пользователем")
     finally:
