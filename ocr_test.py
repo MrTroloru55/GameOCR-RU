@@ -35,6 +35,7 @@ MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 MYMEMORY_LANGPAIR = "en|ru"
 
 # Клавиши
+REPEAT_KEY = 'f8'
 SELECT_KEY = 'f9'
 EXIT_KEY = 'esc'
 
@@ -313,25 +314,25 @@ def select_region():
     return result[0]
 
 
-def capture_and_translate(region):
+def capture_and_translate(region, sct):
     """Делает снимок области, распознаёт текст и переводит."""
-    print(f"\n📸 Захват области: {region}")
+    """print(f"\n📸 Захват области: {region}")"""
 
-    with mss.MSS() as sct:
-        img = np.array(sct.grab(region))
-        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        img_big = cv2.resize(img, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC)
+    img = np.array(sct.grab(region))
+    img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    img_big = cv2.resize(
+        img, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC
+    )
 
-        results = reader.readtext(img_big, detail=1, blocklist='@')
-        raw_text = organize_text(results, scale=UPSCALE)
-        full_text = clean_ocr_text(raw_text) if raw_text else ""
+    results = reader.readtext(img_big, detail=1, blocklist='@')
+    raw_text = organize_text(results, scale=UPSCALE)
+    full_text = clean_ocr_text(raw_text) if raw_text else ""
 
     if not full_text:
         print("❌ Текст не найден в выделенной области")
         return
 
-    # Перевод через MyMemory
     print("🔄 Перевод...")
     translation = translate_via_mymemory(full_text)
     print(f"🌐 {translation}")
@@ -343,39 +344,59 @@ def main():
     print("🎮 OCR-переводчик субтитров")
     print("=" * 50)
     print(f"⌨️  {SELECT_KEY.upper()} — выделить область мышкой и перевести")
+    print(f"⌨️  {REPEAT_KEY.upper()} — повторить перевод последней области")
     print(f"⌨️  {EXIT_KEY.upper()} — выход")
     print("Ожидание нажатия клавиши...\n")
 
+    last_region = None
+    prev_select = False
+    prev_repeat = False
+
+    sct = mss.MSS()
     try:
         while True:
-            if keyboard.is_pressed(SELECT_KEY):
-                print("\n🎯 Режим выделения области...")
-                time.sleep(0.3)
+            select_pressed = keyboard.is_pressed(SELECT_KEY)
+            repeat_pressed = keyboard.is_pressed(REPEAT_KEY)
 
+            if select_pressed and not prev_select:
+                print("\n🎯 Режим выделения области...")
                 region_coords = select_region()
 
                 if region_coords is None:
                     print("❌ Выделение отменено")
                 else:
                     x1, y1, x2, y2 = region_coords
-                    region = {
+                    last_region = {
                         "top": y1,
                         "left": x1,
                         "width": x2 - x1,
-                        "height": y2 - y1
+                        "height": y2 - y1,
                     }
-                    capture_and_translate(region)
+                    capture_and_translate(last_region, sct)
 
-                time.sleep(0.5)
+                # Сбрасываем состояние после закрытия окна tkinter,
+                # чтобы не сработал повторный триггер при удержании клавиши
+                select_pressed = False
+                repeat_pressed = keyboard.is_pressed(REPEAT_KEY)
+
+            elif repeat_pressed and not prev_repeat:
+                if last_region is None:
+                    print(f"⚠️ Область ещё не задана — сначала нажми {SELECT_KEY.upper()}")
+                else:
+                    capture_and_translate(last_region, sct)
 
             if keyboard.is_pressed(EXIT_KEY):
                 print("\n🛑 Выход по нажатию Esc")
                 break
 
-            time.sleep(0.1)
+            prev_select = select_pressed
+            prev_repeat = repeat_pressed
+            time.sleep(0.03)
 
     except KeyboardInterrupt:
         print("\n🛑 Остановлено пользователем")
+    finally:
+        sct.close()
 
 
 if __name__ == "__main__":
