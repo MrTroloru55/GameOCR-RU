@@ -23,7 +23,8 @@ except Exception:
         pass
 
 # --- НАСТРОЙКИ ---
-MODEL_DIR = os.path.join(os.path.dirname(__file__), "ocr_models")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_DIR = os.path.join(BASE_DIR, "ocr_models")
 os.makedirs(MODEL_DIR, exist_ok=True)
 
 LANGUAGES = ['en']
@@ -31,10 +32,18 @@ CONFIDENCE_THRESHOLD = 0.5
 SHORT_WORD_CONFIDENCE = 0.72
 UPSCALE = 2.0
 
+# --- НАСТРОЙКИ ПЕРЕВОДА ---
+TRANSLATOR_PRIMARY = "mymemory"  # "mymemory" или "google"
+
 # MyMemory API
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 MYMEMORY_LANGPAIR = "en|ru"
 MYMEMORY_EMAIL = "famitry63@gmail.com"  # Укажи свой email для повышения лимита запросов (или оставь пустым)
+
+# Google Translate (резервный бесплатный эндпоинт)
+GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+SOURCE_LANG = "en"
+TARGET_LANG = "ru"
 
 # Предобработка изображения: "auto", "gray", "clahe", "invert"
 PREPROCESS_MODE = "auto"
@@ -260,7 +269,7 @@ def preprocess_for_ocr(bgr_img):
 
 
 def translate_via_mymemory(text):
-    """Переводит текст через MyMemory API."""
+    """Переводит текст через MyMemory API. Выбрасывает исключение при ошибке."""
     params = {
         "q": text,
         "langpair": MYMEMORY_LANGPAIR,
@@ -268,24 +277,61 @@ def translate_via_mymemory(text):
     if MYMEMORY_EMAIL.strip():
         params["de"] = MYMEMORY_EMAIL.strip()
 
-    try:
-        response = requests.get(
-            MYMEMORY_URL,
-            params=params,
-            timeout=10
-        )
-        if response.status_code == 200:
-            data = response.json()
-            if data.get("responseStatus") == 200:
-                return data["responseData"]["translatedText"]
-            else:
-                return f"[Ошибка API: {data.get('responseDetails', 'Неизвестно')}]"
-        else:
-            return f"[Ошибка HTTP: {response.status_code}]"
-    except requests.exceptions.Timeout:
-        return "[Таймаут перевода]"
-    except Exception as e:
-        return f"[Ошибка: {str(e)}]"
+    response = requests.get(MYMEMORY_URL, params=params, timeout=8)
+    response.raise_for_status()
+    data = response.json()
+
+    if data.get("responseStatus") != 200:
+        raise RuntimeError(data.get("responseDetails", "Ошибка MyMemory API"))
+
+    translated = data["responseData"]["translatedText"].strip()
+    if not translated or "MYMEMORY WARNING" in translated.upper():
+        raise RuntimeError("Превышен лимит MyMemory или пустой ответ")
+
+    return translated
+
+
+def translate_via_google(text):
+    """Резервный перевод через публичный эндпоинт Google Translate."""
+    params = {
+        "client": "gtx",
+        "sl": SOURCE_LANG,
+        "tl": TARGET_LANG,
+        "dt": "t",
+        "q": text,
+    }
+    response = requests.get(GOOGLE_TRANSLATE_URL, params=params, timeout=8)
+    response.raise_for_status()
+    data = response.json()
+
+    # Ответ приходит списком фрагментов предложения: [[[translated_part, orig_part, ...], ...], ...]
+    translated = "".join(part[0] for part in data[0] if part and part[0]).strip()
+    if not translated:
+        raise RuntimeError("Пустой ответ от Google Translate")
+
+    return translated
+
+
+def translate_text(text):
+    """Переводит текст через основной провайдер с автоматическим откатом на резервный."""
+    providers = [
+        ("MyMemory", translate_via_mymemory),
+        ("Google", translate_via_google),
+    ]
+    if TRANSLATOR_PRIMARY == "google":
+        providers.reverse()
+
+    errors = []
+    for name, func in providers:
+        try:
+            result = func(text)
+            if name != providers[0][0]:
+                print(f"↪️ Использован резервный переводчик ({name})")
+            return result
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+
+    return f"[Ошибка перевода | {' ; '.join(errors)}]"
 
 
 def select_region():
