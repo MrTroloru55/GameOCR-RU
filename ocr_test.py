@@ -1,17 +1,16 @@
-import mss
-import cv2
-import numpy as np
-import easyocr
-import time
+import ctypes
 import os
 import re
-import requests
-"""import keyboard"""
+import time
+
+import cv2
+import easyocr
 import mouse
+import mss
+import numpy as np
+import requests
+from symspellpy import SymSpell
 import tkinter as tk
-from PIL import Image, ImageTk
-import ctypes
-from symspellpy import SymSpell, Verbosity
 
 # --- ВАЖНО: DPI awareness ДО импорта tkinter ---
 try:
@@ -27,7 +26,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(BASE_DIR, "ocr_models")
 os.makedirs(MODEL_DIR, exist_ok=True)
 
-LANGUAGES = ['en']
+LANGUAGES = ["en"]
 CONFIDENCE_THRESHOLD = 0.5
 SHORT_WORD_CONFIDENCE = 0.72
 UPSCALE = 2.0
@@ -35,12 +34,17 @@ UPSCALE = 2.0
 # --- НАСТРОЙКИ ПЕРЕВОДА ---
 TRANSLATOR_PRIMARY = "mymemory"  # "mymemory" или "google"
 
-# MyMemory API
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"
 MYMEMORY_LANGPAIR = "en|ru"
-MYMEMORY_EMAIL = "famitry63@gmail.com"  # Укажи свой email для повышения лимита запросов (или оставь пустым)
+MYMEMORY_EMAIL = os.getenv("MYMEMORY_EMAIL", "").strip()
+if not MYMEMORY_EMAIL:
+    try:
+        from local_config import MYMEMORY_EMAIL as _LOCAL_EMAIL
+        MYMEMORY_EMAIL = (_LOCAL_EMAIL or "").strip()
+    except ImportError:
+        pass
 
-# Google Translate (резервный бесплатный эндпоинт)
+
 GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 SOURCE_LANG = "en"
 TARGET_LANG = "ru"
@@ -48,17 +52,14 @@ TARGET_LANG = "ru"
 # Предобработка изображения: "auto", "gray", "clahe", "invert"
 PREPROCESS_MODE = "auto"
 
-# Клавиши
-"""REPEAT_KEY = 'f8'
-SELECT_KEY = 'f9'
-EXIT_KEY = 'esc'"""
-REPEAT_BUTTON = 'x'       # повтор последней области
-SELECT_BUTTON = 'x2'      # выделить новую область
+# Кнопки мыши
+REPEAT_BUTTON = "x"       # повтор последней области
+SELECT_BUTTON = "x2"      # выделить новую область
 
 # Частые слова с восклицательным знаком
 EXCLAMATION_WORDS = {
     "fuck", "shit", "stop", "help", "hey", "run", "look", "listen",
-    "wait", "no", "yes", "damn", "hell", "careful", "watch"
+    "wait", "no", "yes", "damn", "hell", "careful", "watch",
 }
 
 # --- Инициализация EasyOCR ---
@@ -66,14 +67,15 @@ print("🔄 Инициализация EasyOCR...")
 reader = easyocr.Reader(LANGUAGES, gpu=True, model_storage_directory=MODEL_DIR)
 print("✅ EasyOCR готов!")
 
-# --- Инициализация Symspellpy (корректор опечаток) ---
+# --- Инициализация SymSpell (корректор опечаток) ---
 print("🔄 Инициализация корректора опечаток (symspellpy)...")
 sym_spell = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
 try:
     import symspellpy
+
     dictionary_path = os.path.join(
-        os.path.dirname(symspellpy.__file__), 
-        "frequency_dictionary_en_82_765.txt"
+        os.path.dirname(symspellpy.__file__),
+        "frequency_dictionary_en_82_765.txt",
     )
     sym_spell.load_dictionary(dictionary_path, term_index=0, count_index=1)
     print("✅ Словарь symspellpy загружен!")
@@ -88,7 +90,7 @@ try:
     test_response = requests.get(
         MYMEMORY_URL,
         params={"q": "Hello", "langpair": MYMEMORY_LANGPAIR},
-        timeout=5
+        timeout=5,
     )
     if test_response.status_code == 200:
         data = test_response.json()
@@ -103,13 +105,10 @@ except Exception as e:
 
 
 def spell_correct(text):
-    """
-    Исправляет опечатки через symspellpy.
-    Работает с целой фразой через lookup_compound.
-    """
+    """Исправляет опечатки через symspellpy."""
     if sym_spell is None:
         return text
-    
+
     suggestions = sym_spell.lookup_compound(text, max_edit_distance=2)
     if suggestions:
         return suggestions[0].term
@@ -117,80 +116,53 @@ def spell_correct(text):
 
 
 def clean_ocr_text(text):
-    """Финальная умная очистка артефактов OCR + коррекция опечаток."""
-    
-    # === ЭТАП 1: Замена символов-артефактов внутри слов ===
-    
-    # Цифра 0 внутри слов → буква o (g0 → go, t0 → to, w0rk → work)
-    text = re.sub(r'(?<=[a-zA-Z])0(?=[a-zA-Z])', 'o', text)
-    
-    # Цифра 1 внутри слов → буква i или l (по контексту сложно, оставим как есть)
-    # Но одиночная 1 между пробелами → I
-    text = re.sub(r'(?<=\s)1(?=\s|[.,!?\s]|$)', 'I', text)
-    
-    # $ внутри слов → апостроф (It'$ → It's, don'$ → don't)
-    text = re.sub(r'(\w)\$(\w)', r"\1'\2", text)
-    
-    # & между словами → and (более безопасно, чем 'a')
-    text = re.sub(r'\s*&\s*', ' and ', text)
-    # Но если & стоит перед словом без пробела — тоже and
-    text = text.replace('&', 'and')
-    
-    # Кавычки внутри слов → апострофы (don"t → don't)
+    """Финальная очистка артефактов OCR + коррекция опечаток."""
+    text = re.sub(r"(?<=[a-zA-Z])0(?=[a-zA-Z])", "o", text)
+    text = re.sub(r"(?<=\s)1(?=\s|[.,!?\s]|$)", "I", text)
+    text = re.sub(r"(\w)\$(\w)", r"\1'\2", text)
+    text = re.sub(r"\s*&\s*", " and ", text)
+    text = text.replace("&", "and")
     text = re.sub(r'(\w)"(\w)', r"\1'\2", text)
-    
-    # === ЭТАП 2: Визуальные артефакты на I ===
-    text = text.replace('|', 'I')
-    text = re.sub(r'(?<!\S)!(?!\S)', 'I', text)  # Одиночный ! → I
-    text = re.sub(r'(?<!\S)/(?!\S)', 'I', text)  # Одиночный / → I
-    text = text.replace('@', 'o')  # Подстраховка
-    
-    # Одиночная i → I (местоимение "я")
-    text = re.sub(r'\bi\b', 'I', text)
-    
-    # === ЭТАП 3: Разлепление/склеивание слов ===
-    # Разлепляем слипшиеся слова после I (Ithink → I think)
-    text = re.sub(r'\bI([a-zA-Z]{2,})', r'I \1', text)
-    
-    # Склеиваем обратно частые ложные разрывы
-    text = re.sub(r'\bI f\b', 'If', text)
-    text = re.sub(r'\bI n\b', 'In', text)
-    text = re.sub(r'\bI s\b', 'Is', text)
-    text = re.sub(r'\bI t\b', 'It', text)
-    
-    # === ЭТАП 4: Случайная заглавная в конце слова ===
+
+    text = text.replace("|", "I")
+    text = re.sub(r"(?<!\S)!(?!\S)", "I", text)
+    text = re.sub(r"(?<!\S)/(?!\S)", "I", text)
+    text = text.replace("@", "o")
+    text = re.sub(r"\bi\b", "I", text)
+
+    text = re.sub(r"\bI([a-zA-Z]{2,})", r"I \1", text)
+    text = re.sub(r"\bI f\b", "If", text)
+    text = re.sub(r"\bI n\b", "In", text)
+    text = re.sub(r"\bI s\b", "Is", text)
+    text = re.sub(r"\bI t\b", "It", text)
+
     text = re.sub(
-        r'\b([a-z]{1,})([A-Z])\b',
+        r"\b([a-z]{1,})([A-Z])\b",
         lambda m: m.group(1) + m.group(2).lower(),
-        text
+        text,
     )
-    
-    # === ЭТАП 5: 'l' в конце известных слов → '!' ===
+
     def fix_trailing_l(match):
         word = match.group(1)
         if word.lower() in EXCLAMATION_WORDS:
             return f"{word}!"
         return match.group(0)
-    text = re.sub(r'\b([A-Za-z]{2,})l(?=\s|$|[.,;?])', fix_trailing_l, text)
-    
-    # === ЭТАП 6: Частые сокращения без апострофа ===
-    text = re.sub(r'\bcouldnt\b', "couldn't", text, flags=re.IGNORECASE)
-    text = re.sub(r'\bdidnt\b', "didn't", text, flags=re.IGNORECASE)
-    text = re.sub(r'\bdont\b', "don't", text, flags=re.IGNORECASE)
-    text = re.sub(r'\bcant\b', "can't", text, flags=re.IGNORECASE)
-    text = re.sub(r'\bwont\b', "won't", text, flags=re.IGNORECASE)
-    text = re.sub(r'\bim\b', "I'm", text, flags=re.IGNORECASE)
-    text = re.sub(r'\bits\b', "it's", text, flags=re.IGNORECASE)
-    
-    # === ЭТАП 7: Лишние пробелы ===
-    text = re.sub(r'\s+([.,!?;:])', r'\1', text)
-    text = re.sub(r'[ \t]+', ' ', text)
-    text = re.sub(r'\s*\n\s*', ' ', text).strip()  # Переносы → пробелы для корректора
-    
-    # === ЭТАП 8: Коррекция опечаток через symspellpy ===
-    text = spell_correct(text)
-    
-    return text
+
+    text = re.sub(r"\b([A-Za-z]{2,})l(?=\s|$|[.,;?])", fix_trailing_l, text)
+
+    text = re.sub(r"\bcouldnt\b", "couldn't", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bdidnt\b", "didn't", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bdont\b", "don't", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bcant\b", "can't", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bwont\b", "won't", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bim\b", "I'm", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bits\b", "it's", text, flags=re.IGNORECASE)
+
+    text = re.sub(r"\s+([.,!?;:])", r"\1", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\s*\n\s*", " ", text).strip()
+
+    return spell_correct(text)
 
 
 def organize_text(results, scale=1.0):
@@ -253,29 +225,27 @@ def preprocess_for_ocr(bgr_img):
     elif PREPROCESS_MODE == "invert":
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         processed = cv2.bitwise_not(clahe.apply(gray))
-    else:  # "auto"
+    else:
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         enhanced = clahe.apply(gray)
-        # Если область в среднем светлая, инвертируем для выделения тёмного текста
         if float(np.mean(enhanced)) > 165:
             processed = cv2.bitwise_not(enhanced)
         else:
             processed = enhanced
 
-    upscaled = cv2.resize(
+    return cv2.resize(
         processed, None, fx=UPSCALE, fy=UPSCALE, interpolation=cv2.INTER_CUBIC
     )
-    return upscaled
 
 
 def translate_via_mymemory(text):
-    """Переводит текст через MyMemory API. Выбрасывает исключение при ошибке."""
+    """Переводит текст через MyMemory API."""
     params = {
         "q": text,
         "langpair": MYMEMORY_LANGPAIR,
     }
-    if MYMEMORY_EMAIL.strip():
-        params["de"] = MYMEMORY_EMAIL.strip()
+    if MYMEMORY_EMAIL:
+        params["de"] = MYMEMORY_EMAIL
 
     response = requests.get(MYMEMORY_URL, params=params, timeout=8)
     response.raise_for_status()
@@ -304,7 +274,6 @@ def translate_via_google(text):
     response.raise_for_status()
     data = response.json()
 
-    # Ответ приходит списком фрагментов предложения: [[[translated_part, orig_part, ...], ...], ...]
     translated = "".join(part[0] for part in data[0] if part and part[0]).strip()
     if not translated:
         raise RuntimeError("Пустой ответ от Google Translate")
@@ -313,7 +282,7 @@ def translate_via_google(text):
 
 
 def translate_text(text):
-    """Переводит текст через основной провайдер с автоматическим откатом на резервный."""
+    """Переводит текст через основной провайдер с откатом на резервный."""
     providers = [
         ("MyMemory", translate_via_mymemory),
         ("Google", translate_via_google),
@@ -335,13 +304,12 @@ def translate_text(text):
 
 
 def select_region():
-    """Открывает окно поверх всех окон со скриншотом экрана для выделения области."""
+    """Открывает полноэкранное оверлейное окно для выделения области."""
     with mss.MSS() as sct:
         monitor = sct.monitors[1]
         screenshot = sct.grab(monitor)
-        img = Image.frombytes("RGB", screenshot.size, screenshot.bgra, "raw", "BGRX")
 
-    screen_width, screen_height = img.size
+    screen_width, screen_height = screenshot.size
 
     root = tk.Tk()
     root.title("Выдели область для перевода")
@@ -350,8 +318,13 @@ def select_region():
     root.geometry(f"{screen_width}x{screen_height}+0+0")
     root.attributes("-alpha", 0.5)
 
-    canvas = tk.Canvas(root, width=screen_width, height=screen_height,
-                       highlightthickness=0, cursor="cross")
+    canvas = tk.Canvas(
+        root,
+        width=screen_width,
+        height=screen_height,
+        highlightthickness=0,
+        cursor="cross",
+    )
     canvas.pack()
 
     rect = [None]
@@ -364,7 +337,7 @@ def select_region():
             canvas.delete(rect[0])
         rect[0] = canvas.create_rectangle(
             event.x, event.y, event.x, event.y,
-            outline="#00FF00", width=2, dash=(5, 3)
+            outline="#00FF00", width=2, dash=(5, 3),
         )
 
     def on_drag(event):
@@ -392,9 +365,11 @@ def select_region():
     root.bind("<Escape>", on_escape)
 
     canvas.create_text(
-        screen_width // 2, 40,
+        screen_width // 2,
+        40,
         text="Выдели мышкой область для перевода | Esc — отмена",
-        fill="#00FF00", font=("Consolas", 14, "bold")
+        fill="#00FF00",
+        font=("Consolas", 14, "bold"),
     )
 
     root.mainloop()
@@ -409,7 +384,7 @@ def capture_and_translate(region, sct):
     bgr_img = cv2.cvtColor(raw_grab, cv2.COLOR_BGRA2BGR)
     ocr_img = preprocess_for_ocr(bgr_img)
 
-    results = reader.readtext(ocr_img, detail=1, blocklist='@')
+    results = reader.readtext(ocr_img, detail=1, blocklist="@")
     raw_text = organize_text(results, scale=UPSCALE)
     full_text = clean_ocr_text(raw_text) if raw_text else ""
 
@@ -417,9 +392,8 @@ def capture_and_translate(region, sct):
         print("❌ Текст не найден в выделенной области")
         return
 
-    """print(f"📝 EN: {full_text}")""" #Вывод английский субтитров
     print("🔄 Перевод...")
-    translation = translate_via_mymemory(full_text)
+    translation = translate_text(full_text)
     print(f"🌐 RU: {translation}")
     print("-" * 40)
 
@@ -468,7 +442,6 @@ def main():
                 else:
                     capture_and_translate(last_region, sct)
 
-            # Выход можно оставить на Esc (если import keyboard всё же нужен) или убрать
             prev_select = select_pressed
             prev_repeat = repeat_pressed
             time.sleep(0.03)

@@ -1,4 +1,13 @@
 @echo off
-cd /d "D:\IMAGE_model"
-"D:\IMAGE_model\venv\Scripts\python.exe" "D:\IMAGE_model\ocr_tts_ru.py"
+chcp 65001 >nul
+cd /d "%~dp0"
+
+if not exist "venv\Scripts\python.exe" (
+    echo [ERROR] Виртуальное окружение venv не найдено.
+    echo Сначала выполните: python -m venv venv
+    pause
+    exit /b 1
+)
+
+"venv\Scripts\python.exe" "ocr_tts_ru.py"
 pause

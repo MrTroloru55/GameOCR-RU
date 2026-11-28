@@ -58,6 +58,9 @@ weights/
 huggingface/
 hub/
 *.gguf
+ocr_models/
+silero_models/
+piper_voices/
 
 # --- Временные файлы проекта ---
 temp/
@@ -65,5 +68,4 @@ tmp/
 screenshots/
 
 Image_model.lnk
-piper_voices/
-silero_models/
+local_config.py

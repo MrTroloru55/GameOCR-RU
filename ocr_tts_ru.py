@@ -1,4 +1,5 @@
 import ctypes
+import gc
 import io
 import os
 import re
@@ -6,14 +7,13 @@ import threading
 import time
 import tkinter as tk
 import wave
-import gc
+
 import cv2
 import easyocr
 import mouse
 import mss
 import numpy as np
 import pygame
-from PIL import Image
 import torch
 
 # --- ВАЖНО: DPI awareness ДО импорта tkinter ---
@@ -29,7 +29,9 @@ except Exception:
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(BASE_DIR, "ocr_models")
 SILERO_DIR = os.path.join(BASE_DIR, "silero_models")
-SILERO_SPEAKER = "xenia"  # проверь список спикеров в консоли при первом запуске
+
+# Доступные голоса Silero v5_ru: baya, kseniya, aidar, xenia, eugene
+SILERO_SPEAKER = "baya"
 SILERO_SAMPLE_RATE = 48000  # 8000, 24000 или 48000
 
 os.makedirs(MODEL_DIR, exist_ok=True)
@@ -39,24 +41,24 @@ LANGUAGES = ["ru"]
 CONFIDENCE_THRESHOLD = 0.45
 SHORT_WORD_CONFIDENCE = 0.70
 UPSCALE = 2.0
+USE_GPU = torch.cuda.is_available()
 
 # Предобработка изображения: "auto", "gray", "clahe", "invert"
 PREPROCESS_MODE = "clahe"
 
-# Кнопки мыши: 'left', 'right', 'middle', 'x', 'x2'
+# Кнопки мыши: "left", "right", "middle", "x", "x2"
 REPEAT_BUTTON = "x"
 SELECT_BUTTON = "x2"
 
 # --- Инициализация EasyOCR ---
 print("🔄 Инициализация EasyOCR (ru)...")
-reader = easyocr.Reader(LANGUAGES, gpu=True, model_storage_directory=MODEL_DIR)
+reader = easyocr.Reader(LANGUAGES, gpu=USE_GPU, model_storage_directory=MODEL_DIR)
 print("✅ EasyOCR готов!")
 
 # --- Инициализация аудио ---
 pygame.mixer.init()
 _tts_lock = threading.Lock()
 _stop_flag = threading.Event()
-
 
 print("🔄 Инициализация Silero TTS...")
 silero_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -109,9 +111,18 @@ def _synth_wav_bytes(text: str) -> bytes:
     return buf.getvalue()
 
 
+def _normalize_text_for_tts(text: str) -> str:
+    """Смягчает типичные ошибки OCR в пунктуации перед синтезом речи."""
+    cleaned = text.replace(";", ",")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = re.sub(r"\s+([,.!?:])", r"\1", cleaned)
+    cleaned = re.sub(r"([,.!?:])([А-Яа-яЁёA-Za-z])", r"\1 \2", cleaned)
+    return cleaned.strip()
+
+
 def _split_for_tts(text: str) -> list[str]:
     """Делит текст записки на фрагменты для быстрого старта озвучки."""
-    normalized = re.sub(r"\s+", " ", text).strip()
+    normalized = _normalize_text_for_tts(text)
     if not normalized:
         return []
     parts = re.split(r"(?<=[.!?…])\s+", normalized)
@@ -139,7 +150,8 @@ def stop_speaking():
         pygame.mixer.music.stop()
     except Exception:
         pass
-        
+
+
 def speak_ru(text: str):
     """Озвучивает русский текст через Silero TTS в фоновом потоке."""
     chunks = _split_for_tts(text)
@@ -186,11 +198,16 @@ def speak_ru(text: str):
 
     threading.Thread(target=_worker, daemon=True).start()
 
+
 def clean_ru_text(text: str) -> str:
     """Очищает распознанный русский текст и склеивает переносы по строкам."""
     if not text:
         return ""
-    text = re.sub(r"([А-Яа-яЁёA-Za-z]{2,})-\s*\n\s*([А-Яа-яЁёA-Za-z]{2,})", r"\1\2", text)
+    text = re.sub(
+        r"([А-Яа-яЁёA-Za-z]{2,})-\s*\n\s*([А-Яа-яЁёA-Za-z]{2,})",
+        r"\1\2",
+        text,
+    )
     text = re.sub(r"\s*\n\s*", " ", text)
     text = re.sub(r"(?<!\S)[|_~`]+(?!\S)", " ", text)
     text = re.sub(r"\s+([.,!?;:])", r"\1", text)
@@ -258,7 +275,7 @@ def preprocess_for_ocr(bgr_img):
     elif PREPROCESS_MODE == "invert":
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         processed = cv2.bitwise_not(clahe.apply(gray))
-    else:  # "auto"
+    else:
         clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         enhanced = clahe.apply(gray)
         if float(np.mean(enhanced)) > 165:
@@ -272,13 +289,12 @@ def preprocess_for_ocr(bgr_img):
 
 
 def select_region():
-    """Открывает окно поверх всех окон со скриншотом экрана для выделения области."""
+    """Открывает полноэкранное оверлейное окно для выделения области."""
     with mss.MSS() as sct:
         monitor = sct.monitors[1]
         screenshot = sct.grab(monitor)
-        img = Image.frombytes("RGB", screenshot.size, screenshot.bgra, "raw", "BGRX")
 
-    screen_width, screen_height = img.size
+    screen_width, screen_height = screenshot.size
 
     root = tk.Tk()
     root.title("Выдели область записки")
@@ -288,8 +304,11 @@ def select_region():
     root.attributes("-alpha", 0.5)
 
     canvas = tk.Canvas(
-        root, width=screen_width, height=screen_height,
-        highlightthickness=0, cursor="cross"
+        root,
+        width=screen_width,
+        height=screen_height,
+        highlightthickness=0,
+        cursor="cross",
     )
     canvas.pack()
 
@@ -303,7 +322,7 @@ def select_region():
             canvas.delete(rect[0])
         rect[0] = canvas.create_rectangle(
             event.x, event.y, event.x, event.y,
-            outline="#00FF00", width=2, dash=(5, 3)
+            outline="#00FF00", width=2, dash=(5, 3),
         )
 
     def on_drag(event):
@@ -331,9 +350,11 @@ def select_region():
     root.bind("<Escape>", on_escape)
 
     canvas.create_text(
-        screen_width // 2, 40,
+        screen_width // 2,
+        40,
         text="Выдели мышкой область текста | Esc — отмена",
-        fill="#00FF00", font=("Consolas", 14, "bold")
+        fill="#00FF00",
+        font=("Consolas", 14, "bold"),
     )
 
     root.mainloop()
@@ -364,7 +385,7 @@ def capture_and_speak(region, sct):
 
 def main():
     print("\n" + "=" * 50)
-    print("📜 OCR-озвучка записок (RU / Piper TTS)")
+    print("📜 OCR-озвучка записок (RU / Silero TTS)")
     print("=" * 50)
     print(f"🖱️  {SELECT_BUTTON.upper()} — выделить область и озвучить")
     print(f"🖱️  {REPEAT_BUTTON.upper()} — повторить захват последней области")
@@ -421,6 +442,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
-    
-#Сменить голос: в SILERO_SPEAKER можно подставить другие имена из списка, который вывелся при загрузке (baya, kseniya, aidar, eugene и др.) — под разные игры и записки заходят по-разному.
