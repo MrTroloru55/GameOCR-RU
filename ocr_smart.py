@@ -358,25 +358,59 @@ def _normalize_text_for_tts(text: str) -> str:
     return cleaned.strip()
 
 
-def _split_for_tts(text: str) -> list[str]:
+def _split_long_piece(piece: str, max_len: int = 350) -> list[str]:
+    piece = piece.strip()
+    if len(piece) <= max_len:
+        return [piece] if piece else []
+
+    parts = []
+    current = ""
+    for word in piece.split(" "):
+        if len(word) > max_len:
+            if current:
+                parts.append(current)
+                current = ""
+            for i in range(0, len(word), max_len):
+                parts.append(word[i : i + max_len])
+            continue
+
+        candidate = f"{current} {word}".strip()
+        if len(candidate) <= max_len:
+            current = candidate
+        else:
+            if current:
+                parts.append(current)
+            current = word
+
+    if current:
+        parts.append(current)
+    return parts
+
+
+def _split_for_tts(text: str, max_len: int = 350) -> list[str]:
     normalized = _normalize_text_for_tts(text)
     if not normalized:
         return []
-    parts = re.split(r"(?<=[.!?…])\s+", normalized)
+
+    sentences = re.split(r"(?<=[.!?…])\s+", normalized)
     chunks = []
     current = ""
-    for part in parts:
-        part = part.strip()
-        if not part or not re.search(r"[А-Яа-яЁёA-Za-z0-9]", part):
-            continue
-        if len(current) + len(part) + 1 <= 260:
-            current = f"{current} {part}".strip()
-        else:
-            if current:
-                chunks.append(current)
-            current = part
+
+    for raw_sentence in sentences:
+        for piece in _split_long_piece(raw_sentence, max_len=max_len):
+            if not re.search(r"[А-Яа-яЁёA-Za-z0-9]", piece):
+                continue
+            candidate = f"{current} {piece}".strip()
+            if len(candidate) <= max_len:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current)
+                current = piece
+
     if current:
         chunks.append(current)
+
     return chunks or [normalized]
 
 
