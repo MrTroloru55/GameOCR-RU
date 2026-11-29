@@ -21,7 +21,7 @@
 2. Клонируйте репозиторий и перейдите в его папку:
 
 ```powershell
-git clone [https://github.com/](https://github.com/)<ТВОЙ_ЛОГИН>/<ИМЯ_РЕПОЗИТОРИЯ>.git
+git clone https://github.com/MrTroloru55/GameOCR-RU.git
 cd <ИМЯ_РЕПОЗИТОРИЯ>
 ```
 
