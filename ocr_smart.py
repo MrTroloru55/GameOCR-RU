@@ -42,7 +42,7 @@ UPSCALE = 2.0
 USE_GPU = torch.cuda.is_available()
 
 # Порог слов для английского перевода: <= порога -> консоль, > порога -> озвучка
-CONSOLE_WORD_LIMIT = 20
+CONSOLE_WORD_LIMIT = 30
 
 # Предобработка изображения: "auto", "gray", "clahe", "invert"
 PREPROCESS_MODE = "auto"
@@ -62,7 +62,7 @@ SOURCE_LANG = "en"
 TARGET_LANG = "ru"
 
 # --- SILERO TTS ---
-SILERO_SPEAKER = "baya"  # baya, kseniya, aidar, xenia, eugene
+SILERO_SPEAKER = "xenia"  # baya, kseniya, aidar, xenia, eugene
 SILERO_SAMPLE_RATE = 48000
 
 EXCLAMATION_WORDS = {
